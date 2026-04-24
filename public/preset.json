@@ -1,0 +1,71 @@
+{
+  "characters": {
+    "fields": [
+      "first name",
+      "last name",
+      "nick name",
+      "age",
+      "gender",
+      "appearance",
+      "personality",
+      "family",
+      "occupation",
+      "backstory",
+      "goals",
+      "notes"
+    ],
+    "relations": {
+      "friends": { "to": "characters", "symmetric": true },
+      "species": { "to": "species" }
+    }
+  },
+  "species": {
+    "fields": [
+      "name",
+      "description",
+      "traits",
+      "habitat",
+      "lifespan",
+      "notes"
+    ]
+  },
+  "places": {
+    "fields": [
+      "name",
+      "description",
+      "location",
+      "climate",
+      "inhabitants",
+      "history",
+      "notes"
+    ]
+  },
+  "worldbuilding": {
+    "fields": [
+      "magic system",
+      "races",
+      "religions",
+      "geography",
+      "history",
+      "technology",
+      "factions"
+    ]
+  },
+  "stories": {
+    "fields": [
+      "title",
+      "summary",
+      "chapters",
+      "status",
+      "pov",
+      "themes",
+      "notes"
+    ]
+  },
+  "timelines": {
+    "fields": ["time", "title", "description"],
+    "relations": {
+      "characters": { "to": "characters" }
+    }
+  }
+}
