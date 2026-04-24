@@ -105,6 +105,42 @@ function ensureIds(data) {
   return out
 }
 
+const SPECIAL_ROUTES = new Set(['docs', 'logs'])
+
+function DocsPane({ file, title }) {
+  const [html, setHtml] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    setHtml(null)
+    setError(null)
+    Promise.all([
+      fetch(`${import.meta.env.BASE_URL}${file}`).then((r) => {
+        if (!r.ok) throw new Error(`${r.status} fetching ${file}`)
+        return r.text()
+      }),
+      import('marked'),
+    ])
+      .then(([md, mod]) => {
+        setHtml(mod.marked.parse(md))
+      })
+      .catch((e) => setError(e.message))
+  }, [file])
+
+  return (
+    <div className="max-w-3xl">
+      <h2 className="text-xl font-semibold mb-4">{title}</h2>
+      {error ? (
+        <div className="text-red-500 text-sm">Error loading {file}: {error}</div>
+      ) : html === null ? (
+        <div className="text-neutral-500 italic">Loading…</div>
+      ) : (
+        <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+      )}
+    </div>
+  )
+}
+
 function parseHashToKey() {
   if (typeof window === 'undefined') return null
   const raw = window.location.hash.replace(/^#\/?/, '')
@@ -429,6 +465,7 @@ export default function App() {
 
   useEffect(() => {
     if (!loaded.current || !data || selectedKey === null) return
+    if (SPECIAL_ROUTES.has(selectedKey)) return
     if (selectedKey.startsWith('_') || data[selectedKey] === undefined) {
       window.history.replaceState(null, '', '#/')
       setSelectedKey(null)
@@ -516,19 +553,26 @@ export default function App() {
 
         <div className="flex-1 flex min-h-0">
           <aside className="w-64 shrink-0 border-r border-neutral-200 dark:border-neutral-800 flex flex-col">
-            <div className="p-2 border-b border-neutral-200 dark:border-neutral-800">
-              <button
-                className={
-                  'w-full flex items-center gap-2 px-3 py-2 rounded text-sm transition-colors ' +
-                  (selectedKey === null
-                    ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100'
-                    : 'hover:bg-neutral-100 dark:hover:bg-neutral-800')
-                }
-                onClick={() => goTo(null)}
-              >
-                <span>🏠</span>
-                <span className="font-medium">Home</span>
-              </button>
+            <div className="p-2 border-b border-neutral-200 dark:border-neutral-800 flex flex-col gap-0.5">
+              {[
+                { key: null, label: 'Home', icon: '🏠' },
+                { key: 'docs', label: 'Docs', icon: '📄' },
+                { key: 'logs', label: 'Logs', icon: '📋' },
+              ].map(({ key, label, icon }) => (
+                <button
+                  key={label}
+                  className={
+                    'w-full flex items-center gap-2 px-3 py-2 rounded text-sm transition-colors ' +
+                    (selectedKey === key
+                      ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-900 dark:text-blue-100'
+                      : 'hover:bg-neutral-100 dark:hover:bg-neutral-800')
+                  }
+                  onClick={() => goTo(key)}
+                >
+                  <span>{icon}</span>
+                  <span className="font-medium">{label}</span>
+                </button>
+              ))}
             </div>
             <div className="p-3 border-b border-neutral-200 dark:border-neutral-800 flex gap-2">
               <input
@@ -569,7 +613,11 @@ export default function App() {
           </aside>
 
           <main className="flex-1 overflow-auto p-6 min-w-0">
-            {selectedKey && data[selectedKey] !== undefined ? (
+            {selectedKey === 'docs' ? (
+              <DocsPane file="docs.md" title="Docs" />
+            ) : selectedKey === 'logs' ? (
+              <DocsPane file="logs.md" title="Logs" />
+            ) : selectedKey && data[selectedKey] !== undefined ? (
               <>
                 <h2 className="text-xl font-semibold mb-4">{selectedKey}</h2>
                 <JsonNode
