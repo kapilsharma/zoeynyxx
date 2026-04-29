@@ -106,6 +106,13 @@ function scrubReferences(data, preset, removedId) {
   return changed ? out : data
 }
 
+function getInverseField(relation, fieldName) {
+  if (!relation) return null
+  if (relation.inverse) return relation.inverse
+  if (relation.symmetric) return fieldName
+  return null
+}
+
 const TYPES = ['string', 'number', 'boolean', 'array', 'object', 'null']
 
 const btn = 'px-2 py-1 text-xs rounded border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors'
@@ -224,12 +231,22 @@ function Field({ fieldKey, value, onRename, onValueChange, onRemove, ownerSectio
     ctx.showRelationModal({
       fieldKey,
       hasContents,
-      onConfirm: ({ target, symmetric }) => {
+      ownerSection,
+      onConfirm: ({ target, inverse }) => {
         const cfg = { to: target }
-        if (symmetric) cfg.symmetric = true
+        if (inverse) cfg.inverse = inverse
         ctx.setData((prev) => {
           const rels = { ...(prev._relations || {}) }
           rels[ownerSection] = { ...(rels[ownerSection] || {}), [fieldKey]: cfg }
+          if (inverse) {
+            const targetRels = { ...(rels[target] || {}) }
+            const existing = targetRels[inverse]
+            // Only write the inverse side if it doesn't already point somewhere else.
+            if (!existing || (existing.to === ownerSection && existing.inverse === fieldKey)) {
+              targetRels[inverse] = { to: ownerSection, inverse: fieldKey }
+              rels[target] = targetRels
+            }
+          }
           return { ...prev, _relations: rels }
         })
         onValueChange([])
@@ -398,7 +415,7 @@ function RelationEditor({ refs, onChange, relation, ownerSection, ownerId, relat
   const setData = ctx?.setData
   const preset = ctx?.preset || {}
   const targetSection = relation.to
-  const symmetric = !!relation.symmetric && ownerSection === targetSection
+  const inverseField = getInverseField(relation, relationField)
   const section = Array.isArray(data[targetSection]) ? data[targetSection] : []
   const targetPrimary = sectionPrimaryField(preset, targetSection)
 
@@ -407,28 +424,35 @@ function RelationEditor({ refs, onChange, relation, ownerSection, ownerId, relat
   const available = section.filter((it) => it && it.id && it.id !== ownerId && !usedIds.has(it.id))
   const lookup = (id) => section.find((it) => it && it.id === id)
 
+  // Helper: update one item in next[sectionName] keyed by id, in-place via map.
+  // Reads from `next` so chained calls within the same setData callback compose.
+  const updateItem = (next, sectionName, itemId, updater) => {
+    if (!sectionName || !itemId) return
+    const arr = Array.isArray(next[sectionName]) ? next[sectionName] : null
+    if (!arr) return
+    next[sectionName] = arr.map((it) => (it && it.id === itemId ? updater(it) : it))
+  }
+
   const addExisting = (id) => {
-    if (!symmetric || !setData) {
+    if (!inverseField || !setData) {
       onChange([...normalized, { ref: id, note: '' }])
       return
     }
     setData((prev) => {
-      const prevSection = Array.isArray(prev[targetSection]) ? prev[targetSection] : []
-      const updated = prevSection.map((item) => {
-        if (!item || !item.id) return item
-        if (item.id === ownerId) {
-          const cur = Array.isArray(item[relationField]) ? item[relationField] : []
-          if (cur.some((r) => (typeof r === 'string' ? r : r && r.ref) === id)) return item
-          return { ...item, [relationField]: [...cur, { ref: id, note: '' }] }
-        }
-        if (item.id === id) {
-          const cur = Array.isArray(item[relationField]) ? item[relationField] : []
-          if (cur.some((r) => (typeof r === 'string' ? r : r && r.ref) === ownerId)) return item
-          return { ...item, [relationField]: [...cur, { ref: ownerId, note: '' }] }
-        }
-        return item
+      const next = { ...prev }
+      // Forward ref on owner
+      updateItem(next, ownerSection, ownerId, (item) => {
+        const cur = Array.isArray(item[relationField]) ? item[relationField] : []
+        if (cur.some((r) => (typeof r === 'string' ? r : r && r.ref) === id)) return item
+        return { ...item, [relationField]: [...cur, { ref: id, note: '' }] }
       })
-      return { ...prev, [targetSection]: updated }
+      // Back-ref on target
+      updateItem(next, targetSection, id, (item) => {
+        const cur = Array.isArray(item[inverseField]) ? item[inverseField] : []
+        if (cur.some((r) => (typeof r === 'string' ? r : r && r.ref) === ownerId)) return item
+        return { ...item, [inverseField]: [...cur, { ref: ownerId, note: '' }] }
+      })
+      return next
     })
   }
 
@@ -436,36 +460,36 @@ function RelationEditor({ refs, onChange, relation, ownerSection, ownerId, relat
     const removed = normalized[i]
     if (!removed) return
     const name = displayName(lookup(removed.ref), targetPrimary)
-    const msg = symmetric
-      ? `Remove ${name} from ${relationField}? This also removes you from their ${relationField}.`
+    const msg = inverseField
+      ? `Remove ${name} from ${relationField}? This also removes you from their ${inverseField}.`
       : `Remove ${name} from ${relationField}?`
     if (!window.confirm(msg)) return
-    if (!symmetric || !setData) {
+    if (!inverseField || !setData) {
       onChange(normalized.filter((_, j) => j !== i))
       return
     }
     const removedId = removed.ref
     setData((prev) => {
-      const prevSection = Array.isArray(prev[targetSection]) ? prev[targetSection] : []
-      const updated = prevSection.map((item) => {
-        if (!item || !item.id) return item
-        if (item.id === ownerId) {
-          const cur = Array.isArray(item[relationField]) ? item[relationField] : []
-          return { ...item, [relationField]: cur.filter((_, j) => j !== i) }
-        }
-        if (removedId && item.id === removedId) {
-          const cur = Array.isArray(item[relationField]) ? item[relationField] : []
+      const next = { ...prev }
+      // Drop the i-th from owner's relationField
+      updateItem(next, ownerSection, ownerId, (item) => {
+        const cur = Array.isArray(item[relationField]) ? item[relationField] : []
+        return { ...item, [relationField]: cur.filter((_, j) => j !== i) }
+      })
+      // Drop all back-refs to ownerId from target's inverseField
+      if (removedId) {
+        updateItem(next, targetSection, removedId, (item) => {
+          const cur = Array.isArray(item[inverseField]) ? item[inverseField] : []
           return {
             ...item,
-            [relationField]: cur.filter((r) => {
+            [inverseField]: cur.filter((r) => {
               const id = typeof r === 'string' ? r : r && r.ref
               return id !== ownerId
             }),
           }
-        }
-        return item
-      })
-      return { ...prev, [targetSection]: updated }
+        })
+      }
+      return next
     })
   }
 
@@ -483,32 +507,19 @@ function RelationEditor({ refs, onChange, relation, ownerSection, ownerId, relat
     if (!trimmed) return
     const newId = genId()
     const newItem = { id: newId, [targetPrimary]: trimmed }
-    if (symmetric && ownerId) {
-      newItem[relationField] = [{ ref: ownerId, note: '' }]
+    if (inverseField && ownerId) {
+      newItem[inverseField] = [{ ref: ownerId, note: '' }]
     }
 
     if (!setData) return
     setData((prev) => {
       const prevTarget = Array.isArray(prev[targetSection]) ? prev[targetSection] : []
-      const targetWithNew = [...prevTarget, newItem]
-
-      if (ownerSection === targetSection && ownerId) {
-        const withLink = targetWithNew.map((item) => {
-          if (item.id !== ownerId) return item
-          const currentRefs = Array.isArray(item[relationField]) ? item[relationField] : []
-          return { ...item, [relationField]: [...currentRefs, { ref: newId, note: '' }] }
-        })
-        return { ...prev, [targetSection]: withLink }
-      }
-
-      const next = { ...prev, [targetSection]: targetWithNew }
-      if (ownerSection && ownerId && Array.isArray(prev[ownerSection])) {
-        next[ownerSection] = prev[ownerSection].map((item) => {
-          if (!item || item.id !== ownerId) return item
-          const currentRefs = Array.isArray(item[relationField]) ? item[relationField] : []
-          return { ...item, [relationField]: [...currentRefs, { ref: newId, note: '' }] }
-        })
-      }
+      const next = { ...prev, [targetSection]: [...prevTarget, newItem] }
+      // Add forward ref on owner
+      updateItem(next, ownerSection, ownerId, (item) => {
+        const cur = Array.isArray(item[relationField]) ? item[relationField] : []
+        return { ...item, [relationField]: [...cur, { ref: newId, note: '' }] }
+      })
       return next
     })
   }

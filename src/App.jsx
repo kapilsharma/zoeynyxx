@@ -29,58 +29,82 @@ function normalizePreset(raw) {
   return out
 }
 
-function mirrorSymmetricRelations(data, preset) {
+function mirrorBidirectionalRelations(data, preset) {
   if (!data || !preset) return data
-  let changed = false
-  const out = { ...data }
+
+  // Pass 1: collect missing back-refs.
+  // backRefs[targetSection][targetItemId][inverseField] = Set<ownerId>
+  const backRefs = {}
+
   const sectionKeys = new Set([
     ...Object.keys(preset),
     ...Object.keys(data._relations || {}),
   ])
+
   for (const section of sectionKeys) {
+    if (!Array.isArray(data[section])) continue
     const presetRel = (preset[section] && preset[section].relations) || {}
     const userRel = (data._relations && data._relations[section]) || {}
     const relations = { ...presetRel, ...userRel }
     if (Object.keys(relations).length === 0) continue
-    for (const [field, rel] of Object.entries(relations)) {
-      if (!rel.symmetric) continue
-      if (rel.to !== section) continue
-      if (!Array.isArray(out[section])) continue
 
-      const forward = new Map()
-      for (const item of out[section]) {
-        if (!item || !item.id) continue
-        const refs = Array.isArray(item[field]) ? item[field] : []
-        const ids = new Set(
-          refs.map((r) => (typeof r === 'string' ? r : r && r.ref)).filter(Boolean),
-        )
-        forward.set(item.id, ids)
+    for (const [field, rel] of Object.entries(relations)) {
+      const inverseField = rel.inverse || (rel.symmetric ? field : null)
+      if (!inverseField) continue
+      const targetSection = rel.to
+      if (!Array.isArray(data[targetSection])) continue
+
+      // Existing back-ref sets per target item: Map<targetId, Set<idsAlreadyReferenced>>
+      const targetExisting = new Map()
+      for (const t of data[targetSection]) {
+        if (!t || !t.id) continue
+        const refs = Array.isArray(t[inverseField]) ? t[inverseField] : []
+        const refSet = new Set()
+        for (const r of refs) {
+          const rid = typeof r === 'string' ? r : r && r.ref
+          if (rid) refSet.add(rid)
+        }
+        targetExisting.set(t.id, refSet)
       }
 
-      let sectionChanged = false
-      const newSection = out[section].map((item) => {
-        if (!item || !item.id) return item
-        const myRefs = Array.isArray(item[field]) ? item[field] : []
-        const myTargets = new Set(
-          myRefs.map((r) => (typeof r === 'string' ? r : r && r.ref)).filter(Boolean),
-        )
-        const missing = []
-        for (const [ownerId, targets] of forward) {
-          if (ownerId === item.id) continue
-          if (targets.has(item.id) && !myTargets.has(ownerId)) missing.push(ownerId)
+      // For each owner item's forward ref, ensure target item has the back-ref.
+      for (const ownerItem of data[section]) {
+        if (!ownerItem || !ownerItem.id) continue
+        const refs = Array.isArray(ownerItem[field]) ? ownerItem[field] : []
+        for (const r of refs) {
+          const targetId = typeof r === 'string' ? r : r && r.ref
+          if (!targetId || targetId === ownerItem.id) continue
+          const existing = targetExisting.get(targetId)
+          if (!existing) continue
+          if (existing.has(ownerItem.id)) continue
+          if (!backRefs[targetSection]) backRefs[targetSection] = {}
+          if (!backRefs[targetSection][targetId]) backRefs[targetSection][targetId] = {}
+          if (!backRefs[targetSection][targetId][inverseField]) {
+            backRefs[targetSection][targetId][inverseField] = new Set()
+          }
+          backRefs[targetSection][targetId][inverseField].add(ownerItem.id)
         }
-        if (missing.length === 0) return item
-        sectionChanged = true
-        const added = missing.map((ref) => ({ ref, note: '' }))
-        return { ...item, [field]: [...myRefs, ...added] }
-      })
-      if (sectionChanged) {
-        out[section] = newSection
-        changed = true
       }
     }
   }
-  return changed ? out : data
+
+  if (Object.keys(backRefs).length === 0) return data
+
+  // Pass 2: apply collected back-refs.
+  const out = { ...data }
+  for (const [section, byId] of Object.entries(backRefs)) {
+    out[section] = out[section].map((item) => {
+      if (!item || !item.id || !byId[item.id]) return item
+      let updated = { ...item }
+      for (const [fld, ids] of Object.entries(byId[item.id])) {
+        const cur = Array.isArray(updated[fld]) ? updated[fld] : []
+        const additions = Array.from(ids).map((id) => ({ ref: id, note: '' }))
+        updated[fld] = [...cur, ...additions]
+      }
+      return updated
+    })
+  }
+  return out
 }
 
 function ensureIds(data) {
@@ -168,25 +192,36 @@ function useTheme() {
   return [theme, setTheme]
 }
 
+function defaultInverseFor(target, ownerSection, fieldKey) {
+  if (!target) return ''
+  return target === ownerSection ? fieldKey : ownerSection || ''
+}
+
 function RelationModal({ config, sections, onClose }) {
   const [target, setTarget] = useState('')
-  const [symmetric, setSymmetric] = useState(false)
+  const [inverse, setInverse] = useState('')
 
   useEffect(() => {
     if (config) {
-      setTarget(sections[0] || '')
-      setSymmetric(false)
+      const t = sections[0] || ''
+      setTarget(t)
+      setInverse(defaultInverseFor(t, config.ownerSection, config.fieldKey))
     }
   }, [config])
 
   if (!config) return null
 
-  const { fieldKey, hasContents, onConfirm } = config
+  const { fieldKey, hasContents, ownerSection, onConfirm } = config
   const hasTargets = sections.length > 0
+
+  const handleTargetChange = (newTarget) => {
+    setTarget(newTarget)
+    setInverse(defaultInverseFor(newTarget, ownerSection, fieldKey))
+  }
 
   const handleConfirm = () => {
     if (!target) return
-    onConfirm({ target, symmetric })
+    onConfirm({ target, inverse: inverse.trim() })
     onClose()
   }
 
@@ -216,28 +251,28 @@ function RelationModal({ config, sections, onClose }) {
             <select
               className={input + ' w-full mb-4'}
               value={target}
-              onChange={(e) => setTarget(e.target.value)}
+              onChange={(e) => handleTargetChange(e.target.value)}
             >
               {sections.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
 
-            <label className="flex items-start gap-2 mb-4 text-sm text-neutral-700 dark:text-neutral-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={symmetric}
-                onChange={(e) => setSymmetric(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                <span className="font-medium">Symmetric</span>
-                <span className="block text-neutral-500 text-xs">
-                  Linking A → B also links B → A. Useful for friendships or partnerships. Only valid
-                  when the field's owner is in the target section too.
-                </span>
-              </span>
+            <label className="block mb-1 text-sm text-neutral-700 dark:text-neutral-300">
+              Inverse field on <code className="px-1 bg-neutral-100 dark:bg-neutral-800 rounded">{target || '?'}</code>
             </label>
+            <input
+              type="text"
+              className={input + ' w-full mb-1'}
+              value={inverse}
+              onChange={(e) => setInverse(e.target.value)}
+              placeholder="(leave blank for one-sided)"
+            />
+            <p className="text-xs text-neutral-500 mb-4">
+              When set, adding or removing a link mirrors to a field of this name on the target.
+              For two-character sections like <em>friends</em>, use the same field name on both sides.
+              Leave blank if you want a one-way reference.
+            </p>
 
             {hasContents && (
               <div className="mb-4 p-3 rounded border border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200">
@@ -475,7 +510,7 @@ export default function App() {
   useEffect(() => {
     if (mirroredOnce.current) return
     if (!data || !preset || Object.keys(preset).length === 0) return
-    const mirrored = mirrorSymmetricRelations(data, preset)
+    const mirrored = mirrorBidirectionalRelations(data, preset)
     if (mirrored !== data) setData(mirrored)
     mirroredOnce.current = true
   }, [data, preset])
